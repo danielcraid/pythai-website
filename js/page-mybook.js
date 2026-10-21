@@ -125,6 +125,32 @@
   };
 
   const parseDeNum = (s) => { if (s == null) return null; if (typeof s === "number") return isFinite(s) ? s : null; const n = parseFloat(String(s).replace(/\./g, "").replace(",", ".")); return isFinite(n) ? n : null; };
+  // SKIM-MARKEN LESEN.
+  //
+  // Humana, 21.10.2026: die Exit-Leiter zeigte "Skim 1 380,00" und
+  // "Skim 2 64,00", obwohl EIN Skim mit 380,64 hinterlegt war. Die alte
+  // Zeile trennte an jedem Komma:
+  //     String(p.skim_levels || p.skim || "").split(/[,;·\/]/)
+  // Ein deutsches Dezimalkomma ist aber kein Listentrenner. Gemessen an
+  // der ausgelieferten Fassung: "380,64" ergab [380,64].
+  //
+  // Getrennt wird darum nur an echten Trennern — Semikolon, Mittelpunkt,
+  // Schraegstrich, Senkrechtstrich, Zeilenumbruch, Leerzeichen, oder ein
+  // Komma MIT folgendem Leerzeichen. Ein einzelnes Feld "skim" ist immer
+  // genau EINE Marke und wird nie zerlegt.
+  //
+  // Gelesen wird jede Marke mit parseDeNum, also genau wie Entry, Stop und
+  // Ziel in derselben Leiter: der Punkt ist dort der Tausendertrenner.
+  // Fuer "skim_levels" auf einem My-Book-Satz ist die Schreibweise noch
+  // nicht gemessen — die Frage liegt bei Daniel, hier wird nichts geraten.
+  const skimListe = (p) => {
+    const q = p || {};
+    const hatListe = q.skim_levels != null && q.skim_levels !== "";
+    const roh = hatListe ? q.skim_levels : q.skim;
+    if (roh == null || roh === "") return [];
+    const stuecke = Array.isArray(roh) ? roh : (hatListe ? String(roh).split(/,\s+|[;·•\/|\s]+/) : [roh]);
+    return stuecke.map((x) => parseDeNum(typeof x === "string" ? x.trim() : x)).filter((x) => x != null && x > 0);
+  };
   const statusKeyOf = (p) => {
     if (p.status && p.status.key) return String(p.status.key).toUpperCase();
     const thesis = thesisLabelOf(p);
@@ -150,7 +176,7 @@
     const fmtNum = (x) => Number(x).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const fmtPct = (x) => { const v = prof(x) / entry * 100; return (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1).replace(".", ",") + " %"; };
     const fmtR = (x) => { if (!R) return "—"; const v = prof(x) / R; return (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2).replace(".", ",") + " R"; };
-    const skims = String(p.skim_levels || p.skim || "").split(/[,;·\/]/).map((s) => parseDeNum(s)).filter((x) => x != null && x > 0);
+    const skims = skimListe(p);
     const rows = [];
     if (target != null) rows.push({ k: "tgt", lab: T("Ziel", "Target"), price: target, kind: "win" });
     skims.forEach((s, i) => rows.push({ k: "sk" + i, lab: "Skim " + (i + 1), price: s, kind: "win" }));
@@ -190,6 +216,22 @@
     --z1:#C4524C; --z2:#CF7A4E; --z3:#C9A24E; --z4:#6FB07A; --z5:#6FCF9A; }
   #mb-root .stale-note{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.04em;color:var(--ash);margin-top:4px;}
   #mb-root .stale-note.kalt{color:#E7A062;}
+  /* Verweis auf die eigene Langfrist-Seite. Farben und Radien aus den
+     Design-System-Tokens, nicht nach Augenmass. */
+  #mb-root .lt-link{display:flex;flex-direction:column;gap:4px;margin:36px 0 0;padding:20px 22px;
+    border:1px solid var(--border-subtle);border-left:2px solid var(--oracle,#D4A94E);
+    border-radius:0 var(--radius-lg,10px) var(--radius-lg,10px) 0;
+    background:var(--glow-oracle-soft,rgba(242,206,122,.16));text-decoration:none;
+    transition:background .18s,border-color .18s;}
+  #mb-root .lt-link:hover{background:rgba(242,206,122,.22);border-color:var(--border-oracle);}
+  #mb-root .lt-link .ltl-t{font-family:var(--font-oracle);font-size:24px;color:var(--parchment);}
+  #mb-root .lt-link .ltl-s{font-family:var(--font-ui);font-size:13.5px;line-height:var(--leading-normal,1.5);color:var(--text-secondary);max-width:62ch;}
+  #mb-root .lt-link .ltl-go{font-family:var(--font-mono);font-size:var(--text-3xs,10px);
+    letter-spacing:var(--tracking-wider,.12em);text-transform:uppercase;color:var(--oracle-bright,#F2CE7A);margin-top:6px;}
+  #mb-root .lt-zurueck{display:inline-block;font-family:var(--font-mono);font-size:var(--text-2xs,11px);
+    letter-spacing:var(--tracking-wider,.12em);text-transform:uppercase;color:var(--text-muted);
+    text-decoration:none;margin:0 0 18px;}
+  #mb-root .lt-zurueck:hover{color:var(--oracle-bright,#F2CE7A);}
   #mb-root .kartenluecke{border:1px solid #E7A062;border-radius:10px;padding:14px 16px;margin:10px 0;background:rgba(231,160,98,0.06);}
   #mb-root .kartenluecke .kl-name{font-family:var(--font-ui);font-size:15px;color:var(--text-primary);margin-bottom:4px;}
   #mb-root .kartenluecke .kl-text{font-family:var(--font-ui);font-size:13px;line-height:1.5;color:#E7A062;}
@@ -2726,8 +2768,12 @@
         tabelle(T("Produkte", "Products"), m.positionen, true)) : null);
   }
 
-  function Langfrist() {
-    const [an, setAn] = useState(ltGelesen());
+  // allein=true: die Flaeche ist eine eigene Seite (langfrist.html). Dann
+  // gibt es nichts ein- oder auszublenden — der Schalter gehoert zur
+  // eingebetteten Ansicht in My Book, nicht zur eigenen Seite.
+  function Langfrist(props) {
+    const allein = !!(props && props.allein);
+    const [an, setAn] = useState(allein ? true : ltGelesen());
     const [stand, setStand] = useState("laedt"); // laedt | ok | leer | fehler | gesperrt
     const [depots, setDepots] = useState([]);
     const [offen, setOffen] = useState({});
@@ -2815,7 +2861,7 @@
     const kopf = h("div", { className: "lt-head" },
       h("div", null,
         h("h3", { className: "lt-title" }, T("Dein Langfrist-Depot", "Your long-term portfolio"))),
-      h("div", { className: "lt-sw" },
+      allein ? null : h("div", { className: "lt-sw" },
         h("span", null, an ? T("an", "on") : T("aus", "off")),
         h("button", {
           className: "sw " + (an ? "on" : "off"),
@@ -3344,7 +3390,15 @@
         h("span", { className: "v" }, p[r[1]] || "—"))));
   }
 
-  function App() {
+  // ZWEI ANSICHTEN, EINE DATEI.
+  //
+  // Das Langfrist-Depot hat seit dem 21.10.2026 eine eigene Seite
+  // (langfrist.html). Sie laedt DIESELBE Datei und rendert dieselbe
+  // Langfrist-Komponente — es gibt keine zweite Fassung, die auseinander
+  // laufen koennte. Welche Ansicht gilt, steht am Wurzel-Element:
+  // <div id="root" data-ansicht="langfrist">.
+  function App(props) {
+    const nurLangfrist = !!(props && props.nurLangfrist);
     const [gate, setGate] = useState("loading");
     const [rows, setRows] = useState([]);
     const [loaded, setLoaded] = useState(false);
@@ -3507,6 +3561,20 @@
 
     if (gate === "loading") return h("div", null, h(SiteNav, { active: "mybook.html" }), h("div", { style: { minHeight: "60vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "var(--font-oracle)", fontStyle: "italic", fontSize: 22, color: "var(--text-oracle)" } }, T("Das Orakel prüft deinen Zugang…", "The oracle checks your access…")), h(SiteFooter, null));
     if (gate === "locked") return h("div", null, h(SiteNav, { active: "mybook.html" }), h("section", { style: { minHeight: "calc(100vh - var(--nav-h))", display: "flex", alignItems: "center", justifyContent: "center", padding: "80px 24px", textAlign: "center" } }, h("div", { style: { maxWidth: 480 } }, h(PyEyebrow, null, "Syndicate"), h("h1", { style: { fontFamily: "var(--font-oracle)", fontWeight: 400, fontSize: 44, margin: "8px 0 0", color: "var(--text-primary)" } }, T("My Book lebt im Syndicate.", "My Book lives in the Syndicate.")), h("p", { style: { fontFamily: "var(--font-ui)", fontSize: 16, lineHeight: 1.6, color: "var(--text-secondary)", margin: "16px 0 28px" } }, T("Dein persönliches Thesen-Buch — Trades tracken, These beobachten, Alerts setzen — ist dem Syndicate vorbehalten.", "Your personal thesis book — track trades, watch the thesis, set alerts — is reserved for the Syndicate.")), h(Button, { variant: "oracle", onClick: () => { window.location.href = "account.html"; } }, T("Zum Account", "Go to account")))), h(SiteFooter, null));
+
+    // Die eigene Seite: Kopf, Rueckweg, die Flaeche, fertig. Dieselbe
+    // Zugangspruefung wie My Book — die beiden Rueckgaben oben gelten auch
+    // hier, deshalb steht das hier UNTER ihnen.
+    if (nurLangfrist) return h("div", { id: "mb-root" },
+      h(SiteNav, { active: "mybook.html" }),
+      h(PySection, null,
+        h("a", { className: "lt-zurueck", href: "mybook.html" }, T("\u2190 zur\u00FCck zu My Book", "\u2190 back to My Book")),
+        h("h2", { className: "mb" }, T("Dein Langfrist-Depot", "Your long-term portfolio")),
+        h("p", { className: "mb-lead" },
+          T("Die Struktur, nicht der Tag. Hier stehen Zielanteile, Abstand und Aufbaustand — getrennt von den Thesen, weil beides verschiedenen Takten folgt.",
+            "Structure, not the day. Target shares, distance and progress live here — separate from the theses, because the two follow different rhythms.")),
+        h(Langfrist, { allein: true })),
+      h(SiteFooter, null));
 
     const sfx = (n) => { if (typeof window.PYsfx === "function") window.PYsfx(n); };
     const api = (path, body, method) => fetch(API + path, { method: method || "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).then((r) => { if (r && (r.status === 401 || r.status === 403) && window.PYsessionExpired) window.PYsessionExpired(); return r; }).catch(() => { });
@@ -3969,7 +4037,14 @@
             h(Button, { variant: "ghost", onClick: addTopic }, T("Manuell eintragen", "Enter manually"))),
           h("div", { className: "addcnt" }, count + "/" + MAX + T(" Topics belegt", " topics used")),
           h("div", { className: "addfull" }, h("b", null, MAX + "/" + MAX + " — "), T("Buch voll. Lösche erst ein Topic, um ein neues anzulegen.", "Book full. Delete a topic first to add a new one."))),
-        h(Langfrist, null),
+        // Die Flaeche selbst liegt auf langfrist.html. Hier steht nur der Weg
+        // dorthin — zwei Listen derselben Sache laufen irgendwann auseinander.
+        h("a", { className: "lt-link", href: "langfrist.html" },
+          h("span", { className: "ltl-t" }, T("Hier geht's zum Langfrist-Depot", "Here is your long-term portfolio")),
+          h("span", { className: "ltl-s" },
+            T("Zielstruktur, Abstand zum Ziel und Aufbaustand — auf einer eigenen Seite.",
+              "Target structure, distance to target and progress — on a page of its own.")),
+          h("span", { className: "ltl-go" }, T("\u00F6ffnen \u2192", "open \u2192"))),
         h("div", { className: "disc" },
           h("div", { className: "tlbl" }, T("Tracking · keine Anlageberatung", "Tracking · not investment advice")),
           h("p", null, T("My Book ist dein persönliches Thesen-Tagebuch — nur Kurs-Marken (Entry/Stop/Skim/Target) und deine These, keine Stückzahlen, keine Beträge, keine Gewinn-/Verlust-Anzeige. Entry = dein Einstandskurs (bei Nachkäufen neu eintragen). Hochgeladene Dateien werden nicht gespeichert — nur die von dir bestätigten Marken. Warren beobachtet und meldet Fakten, ohne Gewähr — keine Kauf-, Verkaufs- oder Halte-Empfehlung. Du entscheidest eigenverantwortlich. Warren ist eine KI und kann irren.", "My Book is your personal thesis journal — price levels and your thesis only, no quantities, no amounts, no P/L. Entry = your average entry price (re-enter on add-buys). Uploaded files are not stored — only the levels you confirm. Warren observes and reports facts, without warranty — no buy, sell or hold recommendation. You decide on your own responsibility. Warren is an AI and can err.")))),
@@ -4084,5 +4159,7 @@
   }
 
   const root = document.getElementById("root");
-  if (root) ReactDOM.createRoot(root).render(h(App));
+  if (root) ReactDOM.createRoot(root).render(h(App, {
+    nurLangfrist: root.getAttribute("data-ansicht") === "langfrist",
+  }));
 })();

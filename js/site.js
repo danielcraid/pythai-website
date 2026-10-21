@@ -184,7 +184,35 @@
     function boot() {
       var ICON_ON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>';
       var ICON_OFF = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M22 9l-6 6"/><path d="M16 9l6 6"/></svg>';
-      var TARGET = 0.32, on = false, fadeT, gestureArmed = false, everPlayed = false;
+      // 21.10.2026 · der Schalter schaltete nicht, und zwar messbar.
+      //
+      // GEMESSEN (t_sound.mjs, Chromium mit normaler Autoplay-Sperre, also
+      // die Lage jedes Erstbesuchers): beim Laden stand die AN-Ikone da,
+      // obwohl nichts lief. Klick 1 — der Nutzer will AUS — ging in den
+      // Zweig "nie hoerbar gestartet", schrieb py_sound=on und kehrte
+      // zurueck. Der Klick war verschluckt. Ab da lief die Anzeige dem
+      // Wunsch dauerhaft einen Klick hinterher: Klick 2 schaltete AUS,
+      // Klick 3 wieder AN. Bei erlaubtem Autoplay war nichts davon zu
+      // sehen — deshalb "geht mal, mal nicht".
+      //
+      // ZWEI URSACHEN, beide hier behoben:
+      //
+      // 1. Die Ikone log. Sie zeigte den WUNSCH ("an"), nicht den ZUSTAND
+      //    ("es ist etwas zu hoeren"). Ein Knopf, dessen Bild etwas anderes
+      //    behauptet als die Wirklichkeit, kann gar nicht richtig reagieren.
+      //    Jetzt gilt: AN-Ikone nur, wenn wirklich hoerbar.
+      //
+      // 2. Der Zustand haeng am play()-Versprechen. everPlayed wurde nur im
+      //    .then() gesetzt — bleibt das Versprechen haengen (im Pruefstand
+      //    nachweisbar: paused=false, muted=false, und .then feuerte nie),
+      //    wird everPlayed nie wahr und der Nutzer sitzt dauerhaft in der
+      //    Falle. Jetzt kommt der Zustand aus den EREIGNISSEN des
+      //    Audio-Elements, nicht aus einem Versprechen.
+      //
+      // DIE REGEL, die ab jetzt gilt: ein Klick tut, was die Ikone
+      // verspricht. AN-Ikone -> aus. AUS-Ikone -> an. Kein Klick wird
+      // verschluckt, in keinem Zustand.
+      var TARGET = 0.32, on = false, audible = false, fadeT, gestureArmed = false;
       var audio = document.createElement("audio");
       audio.loop = true; audio.preload = "auto"; audio.volume = 0; audio.muted = true;
       [["assets/audio/sanctum.m4a", "audio/mp4"], ["assets/audio/sanctum.mp3", "audio/mpeg"]].forEach(function (s) {
@@ -203,14 +231,41 @@
       function fade(to, cb) { clearInterval(fadeT); var step = (to - audio.volume) / 18; fadeT = setInterval(function () { audio.volume = Math.min(1, Math.max(0, audio.volume + step)); if (Math.abs(audio.volume - to) < 0.02) { audio.volume = to; clearInterval(fadeT); if (cb) cb(); } }, 40); }
       function pref() { try { var v = localStorage.getItem("py_sound"); if (v) return v; } catch (e) { } try { var m = document.cookie.match("(?:^|; )py_sound=([^;]*)"); return m ? decodeURIComponent(m[1]) : null; } catch (e) { return null; } }
       function setPref(v) { try { localStorage.setItem("py_sound", v); } catch (e) { } try { document.cookie = "py_sound=" + encodeURIComponent(v) + ";path=/;max-age=31536000;samesite=lax"; } catch (e) { } }
+      // Hoerbar heisst: laeuft UND ist nicht stumm. Beides steht am Element
+      // selbst und wird von seinen Ereignissen gemeldet — kein Versprechen
+      // dazwischen, das haengen bleiben kann.
+      function istHoerbar() { return !audio.paused && !audio.muted; }
+      function aktualisiere() {
+        var neu = istHoerbar();
+        if (neu !== audible) {
+          audible = neu;
+          // Die Lautstaerke-Rampe haengt am EREIGNIS, nicht am Versprechen.
+          // Lag sie im .then von play(), blieb sie bei 0, wenn das Versprechen
+          // haengt — die Ikone sagte dann AN und zu hoeren war nichts.
+          if (neu && on) fade(TARGET);
+          render();
+        }
+        setHint(on && !audible);
+      }
+      ["playing", "pause", "play", "volumechange", "ended", "stalled", "emptied"].forEach(function (ev) {
+        audio.addEventListener(ev, aktualisiere);
+      });
       // Gesture fallback — only used when the browser blocks unmuted autoplay (very first visit).
-      function unmute() { if (on && pref() !== "off") { audio.muted = false; (audio.play() || Promise.resolve()).then(function () { fade(TARGET); setHint(false); }).catch(function () { }); } disarm(); }
+      function unmute() { if (on && pref() !== "off") { audio.muted = false; (audio.play() || Promise.resolve()).then(function () { aktualisiere(); }).catch(function () { }); aktualisiere(); } disarm(); }
       function arm() { if (gestureArmed) return; gestureArmed = true; ["pointerdown", "keydown", "touchstart"].forEach(function (ev) { window.addEventListener(ev, unmute); }); }
       function disarm() { if (!gestureArmed) return; gestureArmed = false; ["pointerdown", "keydown", "touchstart"].forEach(function (ev) { window.removeEventListener(ev, unmute); }); }
       // Start playback: try unmuted immediately. After the first interaction the browser keeps
       // the autoplay permission for the session, so navigation stays seamless. If it's still
       // blocked (first ever visit), fall back to muted autoplay + unmute on first gesture.
-      function start() { resume(); audio.muted = false; (audio.play() || Promise.resolve()).then(function () { everPlayed = true; fade(TARGET); disarm(); setHint(false); }).catch(function () { audio.muted = true; audio.play().catch(function () { }); arm(); setHint(true); }); }
+      function start() {
+        resume(); audio.muted = false;
+        var pr = audio.play();
+        if (pr && pr.then) {
+          pr.then(function () { disarm(); aktualisiere(); })
+            .catch(function () { audio.muted = true; audio.play().catch(function () { }); arm(); aktualisiere(); });
+        } else { fade(TARGET); }
+        aktualisiere();
+      }
       var btn = document.createElement("button");
       btn.setAttribute("aria-label", "Sound");
       btn.setAttribute("data-sfx", "");
@@ -220,20 +275,38 @@
       hintCss.textContent = "@keyframes pySoundPulse{0%{box-shadow:0 0 0 0 rgba(212,169,78,.5)}70%{box-shadow:0 0 0 13px rgba(212,169,78,0)}100%{box-shadow:0 0 0 0 rgba(212,169,78,0)}}.py-sound-hint{animation:pySoundPulse 1.9s ease-out infinite;border-color:var(--border-oracle)!important;color:var(--text-oracle)!important}";
       document.head.appendChild(hintCss);
       function setHint(v) { if (v) btn.classList.add("py-sound-hint"); else btn.classList.remove("py-sound-hint"); }
-      function render() { btn.innerHTML = on ? ICON_ON : ICON_OFF; btn.style.color = on ? "var(--text-oracle)" : "var(--text-muted)"; btn.style.borderColor = on ? "var(--border-oracle)" : "var(--border-strong)"; btn.style.boxShadow = on ? "0 0 16px var(--glow-oracle-soft)" : "none"; }
+      // Die Ikone zeigt den ZUSTAND, nicht den Wunsch: AN nur, wenn wirklich
+      // etwas zu hoeren ist. Der Wunsch "an, aber vom Browser gesperrt" traegt
+      // den Puls — das ist die Einladung zum Antippen, nicht die Behauptung,
+      // es laufe schon.
+      function render() {
+        var zeigtAn = on && audible;
+        btn.innerHTML = zeigtAn ? ICON_ON : ICON_OFF;
+        btn.style.color = zeigtAn ? "var(--text-oracle)" : "var(--text-muted)";
+        btn.style.borderColor = zeigtAn ? "var(--border-oracle)" : "var(--border-strong)";
+        btn.style.boxShadow = zeigtAn ? "0 0 16px var(--glow-oracle-soft)" : "none";
+        btn.setAttribute("aria-pressed", zeigtAn ? "true" : "false");
+        btn.setAttribute("title", zeigtAn ? "Ton aus" : (on ? "Ton einschalten" : "Ton an"));
+      }
       function enable() { on = true; setPref("on"); render(); start(); }
       window.PYsoundEnable = enable; // erlaubt anderen Buttons (z.B. "Hear the Sanctum"), den Ambient anzuschalten
-      function disable() { on = false; everPlayed = false; setPref("off"); render(); disarm(); setHint(false); fade(0, function () { audio.pause(); audio.muted = true; }); }
+      function disable() {
+        on = false; setPref("off"); disarm(); setHint(false);
+        // Erst leise werden, dann anhalten — aber die Anzeige kippt sofort,
+        // damit der Knopf nicht traege wirkt.
+        audible = false; render();
+        fade(0, function () { audio.pause(); audio.muted = true; aktualisiere(); });
+      }
       // Stop the button's own pointerdown from triggering the window unmute handler (caused a blip).
       btn.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+      // Ein Klick tut, was die Ikone verspricht — und nichts anderes.
       btn.addEventListener("click", function () {
-        if (!on) { enable(); return; }                 // was off → turn on
-        if (!everPlayed && (audio.muted || audio.paused)) { setPref("on"); start(); render(); return; } // on, aber nie hörbar gestartet (Autoplay blockiert) → aktivieren
-        disable();                                       // sonst → ausschalten (auch wenn gerade pausiert)
+        if (on && audible) { disable(); return; }   // es ist zu hoeren -> aus
+        enable();                                   // sonst -> an (und starten)
       });
       document.body.appendChild(btn);
       var want = pref() !== "off"; // default on, unless the user explicitly opted out
-      on = want; render();
+      on = want; aktualisiere(); render();
       if (want) start();
     }
     if (document.body) boot(); else document.addEventListener("DOMContentLoaded", boot);
