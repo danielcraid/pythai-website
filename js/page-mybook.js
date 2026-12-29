@@ -151,6 +151,35 @@
     const stuecke = Array.isArray(roh) ? roh : (hatListe ? String(roh).split(/,\s+|[;·•\/|\s]+/) : [roh]);
     return stuecke.map((x) => parseDeNum(typeof x === "string" ? x.trim() : x)).filter((x) => x != null && x > 0);
   };
+  // EINE KURS-MARKE DEUTSCH SCHREIBEN.
+  //
+  // P78, 29.12.2026: in der Einfach-Zeile stand der Kurs als "79.51 EUR" mit
+  // Punkt, direkt neben Prozentwerten mit Komma. Grund: der Rohwert wurde
+  // ausgegeben, wie er kam — kam er als Zahl, schrieb String() den Punkt.
+  //
+  // Die Nachkommastellen bleiben, wie geliefert, mindestens zwei: ein Kurs
+  // von 372,1 wird zu "372,10", und ein Krypto-Kurs von 0,00012 bleibt
+  // "0,00012" statt zu "0,00" zu verschwinden. Die R-Leiter rundet dagegen
+  // hart auf zwei Stellen (fmtNum) — das ist Absicht dort und hier bewusst
+  // NICHT angeglichen; die Frage liegt bei Daniel.
+  //
+  // EIN FALL BLEIBT UNANGETASTET: ein String mit Punkt und ohne Komma.
+  // "1.380" heisst nach parseDeNum Tausenddreihundertachtzig, "79.51" waere
+  // dagegen Neunundsiebzig-Komma-Fuenfundfuenfzig. Welche Schreibweise die
+  // API hier liefert, ist NICHT gemessen. Also wird nicht geraten: so ein
+  // Wert geht unveraendert durch, wie bisher. Aus einem Kurs darf nie eine
+  // andere Zahl werden, nur weil die Schreibweise unklar ist.
+  const deMarke = (x) => {
+    if (x == null || x === "") return null;
+    if (typeof x !== "number") {
+      const roh = String(x).trim();
+      if (roh.indexOf(".") !== -1 && roh.indexOf(",") === -1) return roh;
+    }
+    const n = parseDeNum(x);
+    if (n == null) return null;
+    const stellen = Math.min(8, Math.max(2, (String(n).split(".")[1] || "").length));
+    return n.toLocaleString("de-DE", { minimumFractionDigits: stellen, maximumFractionDigits: stellen });
+  };
   const statusKeyOf = (p) => {
     if (p.status && p.status.key) return String(p.status.key).toUpperCase();
     const thesis = thesisLabelOf(p);
@@ -3384,10 +3413,15 @@
 
   function Marks({ p }) {
     const rows = [["Entry", "entry", ""], ["Stop", "stop", "stop"], ["Skim", "skim", "skim"], ["Target", "target", "tgt"]];
+    // P78, 29.12.2026: hier stand der Rohwert. Kam er als Zahl, las die Karte
+    // "Entry72.4" neben Prozentwerten mit Komma. Gemessen an der Fassung v120:
+    // Entry72.4 | Stop68 | Skim— | Target95. Jetzt dieselbe deutsche Schreibweise
+    // wie in der Einfach-Zeile. Fehlt eine Marke, bleibt es beim Strich; ist eine
+    // nicht lesbar, steht weiter da, was geliefert wurde, statt zu verschwinden.
     return h("div", { className: "mks" }, rows.map((r) =>
       h("div", { key: r[1], className: "mk " + r[2] },
         h("span", { className: "k" }, r[0]),
-        h("span", { className: "v" }, p[r[1]] || "—"))));
+        h("span", { className: "v" }, p[r[1]] ? (deMarke(p[r[1]]) || p[r[1]]) : "\u2014"))));
   }
 
   // ZWEI ANSICHTEN, EINE DATEI.
@@ -3978,9 +4012,16 @@
           const _pnl = (_lv != null && _en != null && _en > 0) ? (_lv - _en) / _en * 100 : null;
           const pnlStr = _pnl == null ? null : (_pnl >= 0 ? "+" : "\u2212") + Math.abs(_pnl).toFixed(1).replace(".", ",") + " %";
           const pnlCls = _pnl == null ? "flat" : (_pnl >= 0 ? "up" : "dn");
+          // P78, 29.12.2026 (NOC um 09:06): fehlte NUR der Kurs, stand hier
+          // trotzdem "kein Entry" — die Zeile log ueber den Entry, weil sie
+          // Kurs-Luecke und Entry-Luecke nicht auseinanderhielt. Jetzt drei
+          // Faelle: beides da -> Abstand zum Entry, Entry da und Kurs fehlt
+          // -> der Entry selbst, Entry fehlt -> "kein Entry".
+          const entryDa = _en != null && _en > 0;
           const td = tagesTrend(p);
           const tage = tageSeit(p);
-          const kurs = p.live != null && p.live !== "" ? ((typeof p.live === "string" ? p.live : String(p.live)) + " " + (p.currency || "EUR")) : null;
+          const kursZahl = deMarke(p.live);
+          const kurs = kursZahl == null ? null : kursZahl + " " + (p.currency || "EUR");
           return h("div", { key: p.id, className: "srow tall", role: "button", tabIndex: 0, onClick: () => { sfx("button-002-itemopen"); setSimple(false); setOpen(p.id); setTimeout(() => { const el = document.getElementById("mb-" + p.id); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 250); } },
             h("div", { className: "sleft" },
               h("span", { className: "sdot " + (oracle ? "o" : "s"), title: oracle ? T("Orakel-Shortlist", "Oracle shortlist") : T("Meine These", "My thesis") }),
@@ -3991,6 +4032,7 @@
                   kurs ? h("span", { className: "pxv" }, kurs) : h("span", { className: "miss" }, T("Kurs gerade nicht verf\u00FCgbar", "price unavailable")),
                   td ? h("span", { className: td.cls, title: T("Ver\u00E4nderung heute", "change today") }, td.arrow + " " + td.str + " " + T("heute", "today")) : null,
                   pnlStr ? h("span", { className: pnlCls, title: T("gegen deinen Entry", "against your entry") }, pnlStr + " " + T("seit Setup", "since setup"))
+                         : entryDa ? h("span", { className: "flat", title: T("Dein Entry. Der Abstand erscheint, sobald wieder ein Kurs da ist.", "Your entry. The distance appears as soon as a price is back.") }, "Entry " + deMarke(p.entry) + " " + (p.currency || "EUR"))
                          : h("span", { className: "miss", title: T("Trag einen Entry ein, dann erscheint der Wert.", "Add an entry and the value appears.") }, T("kein Entry", "no entry")),
                   tage != null ? h("span", { className: "sep" }, "\u00B7") : null,
                   tage != null ? h("span", { className: "hist" }, tageSeitText(tage)) : null))),
